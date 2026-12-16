@@ -11,6 +11,7 @@ import { isNil, sealed } from '@jellyfin-vue/shared/validation';
 import RemotePluginAuthInstance from './auth.ts';
 import RemotePluginSDKInstance from './sdk/index.ts';
 import RemotePluginSocketInstance from './socket.ts';
+import RemotePluginWebRTCInstance from './webrtc/index.ts';
 import { jsonConfig } from '#/utils/external-config.ts';
 
 @sealed
@@ -18,6 +19,7 @@ class RemotePlugin {
   public readonly auth = RemotePluginAuthInstance;
   public readonly sdk = RemotePluginSDKInstance;
   public readonly socket = RemotePluginSocketInstance;
+  public readonly webrtc = RemotePluginWebRTCInstance;
 }
 
 export const remote = new RemotePlugin();

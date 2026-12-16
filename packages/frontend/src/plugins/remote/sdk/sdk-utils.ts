@@ -1,5 +1,8 @@
 import { type Api, Jellyfin } from '@jellyfin/sdk';
+/* eslint-disable-next-line depend/ban-dependencies */
+import axios, { type AxiosInstance } from 'axios';
 import { v4 } from 'uuid';
+import { createWebRtcAxiosAdapter } from '../webrtc/axios-adapter.ts';
 import {
   isAndroid,
   isApple,
@@ -76,9 +79,15 @@ function getDeviceName(): string {
  * altering the app's API/SDK or axios instance.
  */
 export function useOneTimeAPI(
-  ...arguments_: Parameters<typeof SDK.createApi>
+  basePath: string,
+  accessToken?: string,
+  axiosInstance?: AxiosInstance
 ): Api {
-  return SDK.createApi(...arguments_);
+  const client = axiosInstance ?? axios.create({
+    adapter: createWebRtcAxiosAdapter()
+  });
+
+  return SDK.createApi(basePath, accessToken, client);
 }
 
 export default SDK;

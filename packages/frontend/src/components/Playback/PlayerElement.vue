@@ -50,13 +50,15 @@ import { playbackManager } from '#/store/playback-manager.ts';
 import { playerElement, videoContainerRef } from '#/store/player-element.ts';
 import { getImageInfo } from '#/utils/images.ts';
 import { subtitleSettings } from '#/store/settings/subtitle.ts';
+import { WebRtcHlsLoader } from '#/plugins/remote/webrtc/hls-loader.ts';
 
 const { t } = useTranslation();
 const webAudioQueue = new PromiseQueue();
 const hls = Hls.isSupported()
   ? new Hls({
       testBandwidth: false,
-      workerPath: HlsWorkerUrl
+      workerPath: HlsWorkerUrl,
+      loader: WebRtcHlsLoader
     })
   : undefined;
 

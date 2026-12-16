@@ -7,11 +7,12 @@ import type { UserDto, PublicSystemInfo, BrandingOptionsDto } from '@jellyfin/sd
 import { getSystemApi } from '@jellyfin/sdk/lib/utils/api/system-api';
 import { getBrandingApi } from '@jellyfin/sdk/lib/utils/api/branding-api';
 import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
-import { computed } from 'vue';
+import { computed, watch } from 'vue';
 import { isAxiosError, isNil, sealed } from '@jellyfin-vue/shared/validation';
 import { PromiseQueue } from '@jellyfin-vue/shared/promises';
 import i18next from 'i18next';
 import SDK, { useOneTimeAPI } from './sdk/sdk-utils.ts';
+import webrtc, { type WebRtcProbeResult } from './webrtc/index.ts';
 import { useSnackbar } from '#/composables/use-snackbar.ts';
 import { BaseState } from '#/store/super/base-state.ts';
 
@@ -20,6 +21,8 @@ export interface ServerInfo extends BetterOmit<PublicSystemInfo, 'LocalAddress'>
   isDefault: boolean;
   BrandingOptions: BrandingOptionsDto;
   PublicUsers: UserDto[];
+  SupportsWebRTC?: boolean;
+  WebRtcIceServers?: RTCIceServer[];
 }
 
 interface AuthState {
@@ -42,6 +45,44 @@ class RemotePluginAuth extends BaseState<AuthState> {
   };
 
   private readonly _teardownQueue = new PromiseQueue();
+
+  private readonly _syncWebRtc = (server: ServerInfo | undefined): void => {
+    if (server?.SupportsWebRTC) {
+      void webrtc.connect(server.PublicAddress, server.WebRtcIceServers);
+    } else {
+      webrtc.disconnect();
+    }
+  };
+
+  private readonly _connectWebRtcServer = async (probe: WebRtcProbeResult, isDefault: boolean): Promise<void> => {
+    try {
+      if (!(await webrtc.connect(probe.serverUrl, probe.iceServers))) {
+        throw new Error('Failed to establish WebRTC P2P connection');
+      }
+
+      const server = await this._fetchServerData(probe.serverUrl, isDefault, {
+        supportsWebRTC: true,
+        iceServers: probe.iceServers
+      });
+
+      if (!this._isServerVersionSupported(server.Version)) {
+        useSnackbar(i18next.t('serverVersionTooLow', { version: API_VERSION }), 'error');
+        throw new Error(`Server version needs to be at least ${API_VERSION}`);
+      }
+
+      this._state.value.currentServerIndex = this._addOrRefreshServer(server);
+    } catch (error) {
+      // A failed add must not keep retrying a server the user never selected.
+      const current = this.currentServer.value;
+
+      if (webrtc.activeServerUrl.value === probe.serverUrl && current?.PublicAddress !== probe.serverUrl) {
+        this._syncWebRtc(current);
+      }
+
+      useSnackbar(i18next.t('anErrorHappened'), 'error');
+      throw error;
+    }
+  };
 
   public readonly servers = computed(() => this._state.value.servers);
   public readonly currentServer = computed(() => this._state.value.servers[this._state.value.currentServerIndex]);
@@ -95,7 +136,34 @@ class RemotePluginAuth extends BaseState<AuthState> {
     }
   };
 
-  private readonly _fetchServerData = async (address: string, isDefault = false): Promise<ServerInfo> => {
+  private readonly _isServerVersionSupported = (version: string | null | undefined): boolean => {
+    if (!version) {
+      return false;
+    }
+
+    const parseParts = (v: string) => v.split('.').map(part => Math.trunc(Number(part)));
+    const [curMajor = 0, curMinor = 0, curPatch = 0] = parseParts(version);
+    const [minMajor = 0, minMinor = 0, minPatch = 0] = parseParts(API_VERSION);
+
+    if (curMajor !== minMajor) {
+      return curMajor > minMajor;
+    }
+
+    if (curMinor !== minMinor) {
+      return curMinor > minMinor;
+    }
+
+    return curPatch >= minPatch;
+  };
+
+  private readonly _fetchServerData = async (
+    address: string,
+    isDefault = false,
+    webrtcMeta?: {
+      supportsWebRTC: boolean;
+      iceServers?: RTCIceServer[];
+    }
+  ): Promise<ServerInfo> => {
     const api = useOneTimeAPI(address);
     const { data: systemInfo } = await getSystemApi(api).getPublicSystemInfo();
     const { data: BrandingOptions } = await getBrandingApi(api).getBrandingOptions();
@@ -108,7 +176,9 @@ class RemotePluginAuth extends BaseState<AuthState> {
       PublicAddress: address,
       isDefault: isDefault,
       BrandingOptions,
-      PublicUsers
+      PublicUsers,
+      SupportsWebRTC: Boolean(webrtcMeta?.supportsWebRTC),
+      WebRtcIceServers: webrtcMeta?.iceServers
     };
   };
 
@@ -137,6 +207,14 @@ class RemotePluginAuth extends BaseState<AuthState> {
     const { t } = i18next;
 
     serverUrl = serverUrl.replace(/\/$/, '').trim();
+
+    const webrtcProbe = await webrtc.probeServer(serverUrl);
+
+    if (webrtcProbe) {
+      await this._connectWebRtcServer(webrtcProbe, isDefault);
+
+      return;
+    }
 
     const candidates = await SDK.discovery.getRecommendedServerCandidates(
       serverUrl
@@ -248,7 +326,27 @@ class RemotePluginAuth extends BaseState<AuthState> {
   private readonly _refreshServers = async (): Promise<void> => {
     for (const server of this._state.value.servers) {
       try {
-        const info = await this._fetchServerData(server.PublicAddress, server.isDefault);
+        const isCurrent = () => server.PublicAddress === this.currentServer.value?.PublicAddress;
+
+        if (!isCurrent() && server.SupportsWebRTC) {
+          continue;
+        }
+
+        const probe = isCurrent() ? await webrtc.probeServer(server.PublicAddress) : undefined;
+
+        if (probe && (!isCurrent()
+          || (webrtc.activeServerUrl.value && webrtc.activeServerUrl.value !== server.PublicAddress)
+          || !(await webrtc.connect(probe.serverUrl, probe.iceServers)))) {
+          continue;
+        }
+
+        const info = await this._fetchServerData(
+          server.PublicAddress,
+          server.isDefault,
+          probe
+            ? { supportsWebRTC: true, iceServers: probe.iceServers }
+            : { supportsWebRTC: Boolean(server.SupportsWebRTC), iceServers: server.WebRtcIceServers }
+        );
 
         this._addOrRefreshServer(info);
       } catch {}
@@ -372,6 +470,15 @@ class RemotePluginAuth extends BaseState<AuthState> {
       }),
       persistenceType: 'localStorage'
     });
+
+    if (this.currentServer.value?.SupportsWebRTC) {
+      void webrtc.connect(
+        this.currentServer.value.PublicAddress,
+        this.currentServer.value.WebRtcIceServers
+      );
+    }
+
+    watch(this.currentServer, this._syncWebRtc);
 
     void this.refreshCurrentUserInfo();
     void this._refreshServers();

@@ -7,11 +7,14 @@ import axios, {
 import { sealed } from '@jellyfin-vue/shared/validation';
 import i18next from 'i18next';
 import auth from './auth.ts';
+import { createWebRtcAxiosAdapter } from './webrtc/axios-adapter.ts';
 import { useSnackbar } from '#/composables/use-snackbar.ts';
 
 @sealed
 class RemotePluginAxios {
-  public readonly instance = axios.create();
+  public readonly instance = axios.create({
+    adapter: createWebRtcAxiosAdapter()
+  });
   private readonly _defaults = this.instance.defaults;
 
   public resetDefaults(): void {
